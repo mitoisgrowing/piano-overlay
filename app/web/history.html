@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d10">
+<title>Historial — Piano Overlay</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root { --bg:#0b0d10; --card:#14171b; --line:#262c32; --txt:#f2f6fa; --mut:#7d8a95; --acc:#53c8ff; --gold:#ffcf5a; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--txt); font-family:system-ui,"Segoe UI",Roboto,sans-serif; padding:24px 16px 48px; }
+  .wrap { max-width:1000px; margin:0 auto; }
+  header { display:flex; flex-wrap:wrap; gap:20px; align-items:center; justify-content:space-between; margin-bottom:28px; }
+  h1 { font-size:26px; font-weight:650; }
+  .sub { color:var(--mut); font-size:13px; margin-top:4px; }
+  .phone { display:flex; gap:14px; align-items:center; background:var(--card); border:1px solid var(--line);
+    border-radius:16px; padding:12px 14px; }
+  #qr { background:#fff; padding:6px; border-radius:8px; }
+  #qr img, #qr canvas { display:block; width:96px; height:96px; }
+  .phone b { display:block; margin-bottom:4px; }
+  .phone code { color:var(--acc); font-size:13px; }
+  .phone p { color:var(--mut); font-size:12px; margin-top:4px; max-width:220px; }
+  button { background:#1d2227; color:var(--txt); border:1px solid var(--line); border-radius:999px; padding:8px 14px;
+    font:inherit; font-size:13px; cursor:pointer; }
+  button.on { border-color:var(--gold); color:var(--gold); }
+  h2 { font-size:14px; font-weight:600; color:#cfd8df; margin:28px 0 12px; }
+  h2 span { color:var(--mut); font-weight:400; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:10px; }
+  .ev { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px; cursor:pointer;
+    transition:border-color .15s; position:relative; }
+  .ev:hover { border-color:#3a434b; }
+  .ev.star { border-color:var(--gold); }
+  .ev svg { width:100%; height:auto; display:block; border-radius:4px; }
+  .ev .n { font-weight:650; font-size:17px; margin-top:8px; text-align:center; }
+  .ev .t { color:var(--mut); font-size:11px; margin-top:2px; }
+  .ev .s { position:absolute; right:10px; bottom:8px; color:var(--gold); font-size:13px; }
+  .empty { color:var(--mut); margin-top:40px; text-align:center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Historial</h1>
+      <div class="sub">Cada acorde que mantienes se guarda solo. Clic en uno para marcarlo con ★.</div>
+      <div style="margin-top:12px"><button id="f">Ver solo ★</button></div>
+    </div>
+    <div class="phone">
+      <div id="qr"></div>
+      <div><b>Conecta tu móvil</b><code id="url"></code><p>Escanea con la cámara estando en la misma Wi-Fi que el PC.</p></div>
+    </div>
+  </header>
+  <main id="list"></main>
+</div>
+<script>
+let H, onlyStar = false;
+const isBlack = m => [1,3,6,8,10].includes(m % 12);
+
+function kb(notes) {
+  const lo = Math.floor(Math.min(...notes) / 12) * 12;
+  const hi = Math.max(Math.floor(Math.max(...notes) / 12) * 12 + 11, lo + 23);
+  const whites = []; for (let m = lo; m <= hi; m++) if (!isBlack(m)) whites.push(m);
+  const ww = 100 / whites.length, on = new Set(notes);
+  let w = "", b = "", i = 0;
+  for (let m = lo; m <= hi; m++) {
+    if (isBlack(m)) {
+      b += `<rect x="${i*ww - ww*.31}" y="0" width="${ww*.62}" height="26" rx=".6" fill="${on.has(m) ? "#2f7fb0" : "#151515"}"/>`;
+    } else {
+      w += `<rect x="${i*ww + .2}" y="0" width="${ww - .4}" height="42" rx=".8" fill="${on.has(m) ? "#7fd0ff" : "#f3efe6"}"/>`;
+      i++;
+    }
+  }
+  return `<svg viewBox="0 0 100 42">${w}${b}</svg>`;
+}
+
+function render() {
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (let si = H.sessions.length - 1; si >= 0; si--) {
+    const s = H.sessions[si];
+    const evs = s.events.map((e, ei) => [e, ei]).filter(([e]) => e.star || !onlyStar);
+    if (!evs.length) continue;
+    const d = new Date(s.start), stars = s.events.filter(e => e.star).length;
+    const h = document.createElement("h2");
+    h.innerHTML = `${d.toLocaleDateString("es-ES", {weekday:"long", day:"numeric", month:"long"})}, ${s.start.slice(11,16)} <span>· ${s.events.length} acordes · ${stars} ★</span>`;
+    const g = document.createElement("div"); g.className = "grid";
+    for (const [e, ei] of evs) {
+      const c = document.createElement("div");
+      c.className = "ev" + (e.star ? " star" : "");
+      c.innerHTML = `${kb(e.notes)}<div class="n">${e.name}</div><div class="t">${e.t}</div>${e.star ? '<div class="s">★</div>' : ""}`;
+      c.onclick = () => fetch(`star?s=${si}&e=${ei}`, {method:"POST"}).then(r => r.ok ? load() : alert("Las ★ se marcan desde el PC"));
+      g.appendChild(c);
+    }
+    list.append(h, g);
+  }
+  if (!list.children.length) list.innerHTML = '<p class="empty">Aún no hay nada. Mantén un acorde un momento y aparece aquí.</p>';
+}
+
+function load() { fetch("history.json").then(r => r.json()).then(h => { H = h; render(); }); }
+document.getElementById("f").onclick = e => { onlyStar = !onlyStar; e.target.classList.toggle("on", onlyStar); render(); };
+fetch("info").then(r => r.json()).then(i => {
+  document.getElementById("url").textContent = i.url;
+  if (window.QRCode) new QRCode(document.getElementById("qr"), {text: i.url, width: 192, height: 192});
+});
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

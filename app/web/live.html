@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#060709">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Piano Overlay</title>
+<style>
+  * { box-sizing:border-box; margin:0; }
+  html, body { height:100%; overflow:hidden; background:#060709; color:#f4f7fa;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-user-select:none; user-select:none;
+    -webkit-tap-highlight-color:transparent; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; }
+  main { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    padding:24px; text-align:center; pointer-events:none; }
+  .name { font-size:clamp(64px, 24vmin, 260px); font-weight:700; letter-spacing:-.035em; line-height:.95;
+    white-space:nowrap; text-shadow:0 2px 30px rgba(0,0,0,.6); transition:opacity .6s ease; }
+  .long { margin-top:clamp(10px, 3vmin, 26px); font-size:clamp(16px, 4.6vmin, 34px); color:#b9c4cc;
+    transition:opacity .6s ease; }
+  body.idle .name { opacity:.35; }
+  body.idle .long { opacity:.25; }
+  .st { position:fixed; top:max(12px, env(safe-area-inset-top)); right:16px; font-size:12px; color:#7d8a95;
+    display:flex; align-items:center; gap:6px; transition:opacity .8s; }
+  .st i { width:7px; height:7px; border-radius:50%; background:#e0a050; }
+  .live .st { opacity:0; }
+  .tap { position:fixed; bottom:max(14px, env(safe-area-inset-bottom)); left:0; right:0; text-align:center;
+    font-size:12px; color:#4b555e; }
+</style>
+</head>
+<body class="idle">
+  <canvas id="c"></canvas>
+  <main><div class="name" id="name">—</div><div class="long" id="long">Toca algo en el piano</div></main>
+  <div class="st"><i></i><span id="st">conectando…</span></div>
+  <div class="tap" id="tap">Toca la pantalla para verla completa</div>
+<script>
+const $ = id => document.getElementById(id);
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const cv = $("c"), ctx = cv.getContext("2d");
+let W, H, DPR;
+function size() {
+  DPR = Math.min(devicePixelRatio || 1, 1.5);           // más no se nota y gasta batería
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  fit();
+}
+
+// sprite de luz por tono (se dibuja una vez y se reutiliza: barato)
+const sprites = {};
+function sprite(h) {
+  h = Math.round(h / 15) * 15 % 360;
+  if (sprites[h]) return sprites[h];
+  const s = document.createElement("canvas"); s.width = s.height = 64;
+  const g = s.getContext("2d"), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, "hsla(" + h + ",100%,92%,1)");
+  r.addColorStop(.25, "hsla(" + h + ",95%,65%,.55)");
+  r.addColorStop(1, "hsla(" + h + ",90%,50%,0)");
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+  return sprites[h] = s;
+}
+
+// color: fundamental del acorde por el círculo de quintas (acordes vecinos = colores vecinos)
+const PC = {C:0,"C#":1,Db:1,D:2,"D#":3,Eb:3,E:4,F:5,"F#":6,Gb:6,G:7,"G#":8,Ab:8,A:9,"A#":10,Bb:10,B:11};
+let hue = 205;
+const hueOf = n => { const m = /^([A-G][#b]?)/.exec(n); return m ? (PC[m[1]] * 7 % 12) * 30 + 15 : 205; };
+
+const P = [];          // partículas
+const MAX = 260;
+let held = new Map(), bass = 0, bassTarget = 0, running = false;
+const xOf = m => (m - 21) / 87 * W;                     // como el teclado: graves a la izquierda
+
+function emit(m, v, n) {
+  const low = m < 48;
+  for (let i = 0; i < n && P.length < MAX; i++) {
+    const sp = .5 + Math.random();
+    P.push({
+      x: xOf(m) + (Math.random() - .5) * (low ? 60 : 24), y: H + 8,
+      vx: (Math.random() - .5) * (low ? .6 : 1.1),
+      vy: -(low ? 1.2 : 2.2) * sp * (.6 + v / 127),
+      life: 0, max: (low ? 120 : 80) + Math.random() * 60,
+      s: (low ? 26 : 12) * (.5 + Math.random()) * (.6 + v / 160),
+      h: hue + (m % 12 - 6) * 2,
+    });
+  }
+}
+
+function frame() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "lighter";
+  // graves: luz que sube desde la esquina de abajo a la izquierda
+  bass = bassTarget > bass ? bassTarget : bass * .94;
+  if (bass > .01) {
+    const R = Math.max(W, H) * (.75 + bass * .35);
+    ctx.globalAlpha = bass * .85;
+    ctx.drawImage(sprite(hue), -R, H - R, R * 2, R * 2);
+  }
+  // notas mantenidas: siguen soltando chispas
+  for (const [m, v] of held) if (Math.random() < .35 + v / 300) emit(m, v * .7, 1);
+  for (let i = P.length - 1; i >= 0; i--) {
+    const p = P[i];
+    p.life++; p.x += p.vx; p.y += p.vy; p.vy *= .992; p.vx += (Math.random() - .5) * .08;
+    const t = p.life / p.max;
+    if (t >= 1 || p.y < -40) { P[i] = P[P.length - 1]; P.pop(); continue; }
+    ctx.globalAlpha = (t < .1 ? t * 10 : 1 - t) * .9;
+    const s = p.s * (1 - t * .4);
+    ctx.drawImage(sprite(p.h), p.x - s, p.y - s, s * 2, s * 2);
+  }
+  ctx.globalAlpha = 1;
+  // se para sola cuando no hay nada que pintar: 0 consumo en reposo
+  if (P.length || bass > .01 || held.size) requestAnimationFrame(frame);
+  else { running = false; ctx.clearRect(0, 0, W, H); }
+}
+function wake() { if (!running && !calm) { running = true; requestAnimationFrame(frame); } }
+
+let prevName = "", idleTimer;
+function render(s) {
+  const now = new Map(s.held);
+  for (const [m, v] of now) if (!held.has(m)) emit(m, v, 6 + Math.round(v / 127 * 16));   // golpe: ráfaga
+  held = now;
+  const lows = [...held].filter(([m]) => m < 48);
+  bassTarget = lows.length ? Math.min(1, .35 + Math.max(...lows.map(([, v]) => v)) / 127 * .65) : 0;
+  if (s.card && s.card[0] !== prevName) {
+    prevName = s.card[0];
+    hue = hueOf(prevName);
+    $("name").textContent = s.card[0]; $("long").textContent = s.card[1];
+    fit();
+  }
+  // atenuar solo si llevas un rato sin tocar (no parpadea entre acordes)
+  clearTimeout(idleTimer);
+  if (held.size) document.body.classList.remove("idle");
+  else idleTimer = setTimeout(() => document.body.classList.add("idle"), 900);
+  wake();
+}
+
+// nombres largos se encogen hasta caber
+function fit() {
+  const n = $("name"); n.style.fontSize = "";
+  const max = innerWidth * .92;
+  if (n.scrollWidth > max) n.style.fontSize = parseFloat(getComputedStyle(n).fontSize) * max / n.scrollWidth + "px";
+}
+
+function connect() {
+  const es = new EventSource("events");
+  es.onopen = () => { document.body.classList.add("live"); $("st").textContent = "en directo"; };
+  es.onerror = () => { document.body.classList.remove("live"); $("st").textContent = "reconectando…"; };
+  es.onmessage = e => render(JSON.parse(e.data));     // sin esperas: se pinta en el siguiente frame
+}
+document.body.addEventListener("click", () => {
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  $("tap").style.display = "none";
+});
+addEventListener("resize", size);
+size();
+connect();
+</script>
+</body>
+</html>
